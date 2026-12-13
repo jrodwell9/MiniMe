@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "wikiskill",
+    "briefing",
 ]
 
 [tool.uv.workspace]
@@ -13,6 +14,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 wikiskill = { workspace = true }
+briefing = { workspace = true }
 
 [tool.pyrefly]
 project-includes = [
