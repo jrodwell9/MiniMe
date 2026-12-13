@@ -1,0 +1,111 @@
+arxiv:
+  enabled: true
+  categories:
+    - cs.AI
+    - cs.LG
+    - cs.CL
+    - cs.SE
+    - stat.ML
+    - cs.DB
+  queries: []
+  require_code_link: false
+  max_results_per_category: 50
+
+rss:
+  enabled: true
+  timeout_seconds: 15.0
+  feeds:
+    - name: Anthropic Engineering
+      url: https://www.anthropic.com/engineering/rss.xml
+      category: ai_labs
+      weight: 1.3
+    - name: OpenAI News
+      url: https://openai.com/news/rss.xml
+      category: ai_labs
+      weight: 1.2
+    - name: Google DeepMind Blog
+      url: https://deepmind.google/blog/rss.xml
+      category: ai_labs
+      weight: 1.2
+    - name: Meta AI Blog
+      url: https://ai.meta.com/blog/rss/
+      category: ai_labs
+      weight: 1.1
+    - name: Simon Willison
+      url: https://simonwillison.net/atom/everything/
+      category: ai_practitioners
+      weight: 1.3
+    - name: Lilian Weng
+      url: https://lilianweng.github.io/index.xml
+      category: ai_practitioners
+      weight: 1.3
+    - name: Eugene Yan
+      url: https://eugeneyan.com/rss/
+      category: ai_practitioners
+      weight: 1.2
+    - name: Chip Huyen
+      url: https://huyenchip.com/feed.xml
+      category: ai_practitioners
+      weight: 1.2
+    - name: Sebastian Raschka (Ahead of AI)
+      url: https://magazine.sebastianraschka.com/feed
+      category: ai_practitioners
+      weight: 1.2
+    - name: Hamel Husain
+      url: https://hamel.dev/index.xml
+      category: ai_practitioners
+      weight: 1.25
+    - name: DuckDB Blog
+      url: https://duckdb.org/feed.xml
+      category: data_stack
+      weight: 1.2
+    - name: MotherDuck Blog
+      url: https://motherduck.com/blog/rss.xml
+      category: data_stack
+      weight: 1.1
+    - name: Polars Blog
+      url: https://pola.rs/posts/index.xml
+      category: data_stack
+      weight: 1.2
+    - name: Cloudflare Blog
+      url: https://blog.cloudflare.com/rss/
+      category: systems
+      weight: 1.15
+    - name: Stripe Engineering
+      url: https://stripe.com/blog/engineering.rss
+      category: systems
+      weight: 1.15
+    - name: Martin Fowler
+      url: https://martinfowler.com/feed.atom
+      category: systems
+      weight: 1.1
+
+hacker_news:
+  enabled: true
+  min_score: 50
+  min_comments: 10
+  top_comments_limit: 5
+  max_stories: 60
+
+github:
+  enabled: true
+  trending_languages:
+    - python
+    - rust
+    - typescript
+  trending_topics:
+    - llm
+    - ai-agents
+    - machine-learning
+    - data-engineering
+  watched_repos:
+    - pytorch/pytorch
+    - vllm-project/vllm
+    - huggingface/transformers
+    - langchain-ai/langgraph
+    - stanfordnlp/dspy
+    - pydantic/pydantic-ai
+    - astral-sh/uv
+    - astral-sh/ruff
+    - pola-rs/polars
+    - duckdb/duckdb
