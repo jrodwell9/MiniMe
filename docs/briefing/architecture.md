@@ -21,15 +21,15 @@ flowchart TD
     Vault[("Obsidian OKF Vault: Briefings/")] -->|"Pre-Synthesis Analogies & Due Recall"| Synth
     Prefs[("Cloud Firestore: preference_profiles")] -->|"Topic Weights & 15-20% Explore Budget"| Synth
 
-    ClusterStore --> Score["DSPy Fast Scorer (Gemini Flash) + Anti-Hype Filter"]
-    Score --> Synth["DSPy Synthesizer (Gemini Pro): 2-Page DailyEdition"]
+    ClusterStore --> Score["Antigravity SDK Scorer Agent (Flash-Lite / Local) + Anti-Hype Filter"]
+    Score --> Synth["Antigravity SDK Editorial Agent (Helium / Neon / Local) + Tools -> DailyEdition"]
     Synth --> EditionStore[("Cloud Firestore: briefings & briefing_items")]
 
     EditionStore --> PrintRender["2-Page Broadsheet PDF + SVG QRs"]
     PrintRender --> CUPS["CUPS / IPP Home Printer (Before 06:30)"]
     CUPS -->|"Print Failure After Retries"| SlackFallback["Slack Alert + Upload Fallback PDF"]
 
-    EditionStore --> Script["DSPy 2-Host Scriptwriter (Gemini Pro)"]
+    EditionStore --> Script["Antigravity SDK 2-Host Scriptwriter"]
     Script --> TTS["Gemini Multi-Speaker TTS + ffmpeg (-16 LUFS)"]
     TTS --> GCS["GCS Bucket: Private Unguessable RSS + MP3"]
 
@@ -39,13 +39,13 @@ flowchart TD
 
 ## 2. Cross-Machine & 100% GCP / Firebase Topology
 
-All live cloud state sits inside one Google Cloud / Firebase project (`Gemini API` + `Cloud Firestore` + `Firebase Hosting & Auth` + `GCS`) so your laptop, GPU workhorse PC, Linux home server, Google Colab, and phone all read/write cleanly from anywhere.
+All live cloud state sits inside one Google Cloud / Firebase project (`Gemini API` / `Vertex AI` + `Cloud Firestore` + `Firebase Hosting & Auth` + `GCS`) so your laptop, GPU workhorse PC, Linux home server, Google Colab, and phone all read/write cleanly from anywhere. Per [ADR-003](decisions/ADR-003-antigravity-sdk-agent-harness.md), setting `BRIEFING_LLM_BACKEND` swaps the Antigravity SDK config cleanly between `LocalAgentConfig` (`gemini` API key or `vertex` ADC), `LiteRTAgentConfig` (on-device `Gemma 4 26B A4B`), and `LocalOpenAIAgentConfig` (Ollama/vLLM on the GPU Workhorse PC) without changing tools or downstream stages.
 
 ```mermaid
 flowchart LR
     subgraph Machines["Your Devices & Environments"]
         Laptop["Laptop (Dev & CLI)"]
-        Workhorse["Workhorse GPU PC (Experiments & Training)"]
+        Workhorse["Workhorse GPU PC (Evals & Local Inference)"]
         Colab["Google Colab (Notebooks & Evals)"]
         HomeServer["Linux Home Server (05:45 Cron & CUPS)"]
         Phone["Phone (Podcast App + Mobile Browser)"]
@@ -54,7 +54,7 @@ flowchart LR
     subgraph GCP["100% Google Cloud & Firebase Stack"]
         Firestore[("Cloud Firestore: Multi-Writer Live State")]
         FirebaseWeb["Firebase Hosting + Auth (Owner-Only Rules)"]
-        Gemini["Gemini API (Flash, Pro, Multi-Speaker TTS)"]
+        Gemini["Gemini API / Vertex AI (Flash-Lite, Helium, Neon, TTS)"]
         GCS[("GCS Private Bucket: feed.xml + MP3s")]
     end
 
@@ -70,7 +70,8 @@ flowchart LR
     HomeServer <-->|"ADC / HTTPS"| Firestore
 
     HomeServer -->|"Scoring, Synthesis, TTS"| Gemini
-    Workhorse -->|"Offline Evals / DSPy Opt"| Gemini
+    HomeServer -.->|"Optional Local Backend (Ollama / vLLM / LiteRT)"| Workhorse
+    Workhorse -->|"Offline Evals"| Gemini
     HomeServer -->|"Upload MP3 & feed.xml"| GCS
     Phone -->|"Auto-Sync Private RSS"| GCS
     Phone <-->|"HTTPS QR Link + Google Sign-In"| FirebaseWeb
@@ -169,7 +170,7 @@ sequenceDiagram
     participant Web as "Firebase Hosting Feedback App"
     participant Store as "Cloud Firestore (firestore.rules)"
     participant Vault as "Obsidian OKF Vault (Briefings/)"
-    participant Engine as "DSPy Curation & Consolidation"
+    participant Engine as "Antigravity SDK Curation & Consolidation"
 
     User->>Paper: "Reads Deep Dives & From the Vault box"
     User->>Paper: "Scans masthead QR code"
