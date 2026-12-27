@@ -1,0 +1,50 @@
+domains:
+  - id: agentic_ai
+    name: Agentic AI, Evals & LLM Engineering
+    description: Coding agents, evaluation harnesses, context engineering, RAG, tool use, and production LLM reliability.
+    weight: 1.25
+    keywords:
+      - agent
+      - evals
+      - llm
+      - context
+      - mcp
+      - dspy
+      - langgraph
+      - inference
+  - id: practical_swe
+    name: Practical Software Engineering
+    description: Python and Rust tooling, distributed systems, databases, performance, and developer infrastructure.
+    weight: 1.15
+    keywords:
+      - python
+      - rust
+      - distributed systems
+      - database
+      - compiler
+      - performance
+      - testing
+  - id: data_science
+    name: Data Science & Applied ML
+    description: Forecasting, experimentation, applied modeling, and the modern data stack (DuckDB, Polars, lakehouse).
+    weight: 1.05
+    keywords:
+      - duckdb
+      - polars
+      - forecasting
+      - experimentation
+      - data science
+      - lakehouse
+      - feature engineering
+  - id: ml_theory
+    name: ML Research Theory & Foundational Papers
+    description: Math-heavy foundational ML papers, optimization, generalization, scaling laws, and architectures.
+    weight: 1.0
+    keywords:
+      - optimization
+      - generalization
+      - scaling laws
+      - theoretical
+      - proof
+      - attention
+      - reinforcement learning

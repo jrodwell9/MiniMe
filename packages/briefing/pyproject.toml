@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "briefing"
+version = "0.1.0"
+description = "Automated daily AI Engineering, Data Science & Software Engineering briefing generator"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "google-cloud-firestore>=2.19.0",
+    "pydantic>=2.0.0",
+    "python-dotenv>=1.0.0",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+briefing = "briefing.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/briefing"]

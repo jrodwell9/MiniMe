@@ -1,0 +1,21 @@
+version: 1
+preferred_depth: technical
+topic_boosts:
+  agentic_ai: 1.25
+  evals: 1.25
+  inference_optimization: 1.15
+  duckdb_polars: 1.1
+  distributed_systems: 1.1
+source_boosts:
+  arxiv: 1.15
+  primary_engineering_blog: 1.2
+mute_keywords:
+  - series a
+  - series b
+  - valuation
+  - top 10 ai tools
+  - press release
+editorial_guidelines:
+  - Prefer primary sources (original arXiv paper, repo, or engineering post) over derivative summaries.
+  - Surface concrete technical caveats and counterpoints from Hacker News comments.
+  - Keep math-heavy foundational ML papers eligible when conceptually novel even without code links.
