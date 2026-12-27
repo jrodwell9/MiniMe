@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+
 from briefing.config import ConfigValidationError, load_config
 
 

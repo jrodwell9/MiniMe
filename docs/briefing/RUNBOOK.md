@@ -31,6 +31,7 @@ Because every machine talks to the same Cloud Firestore database over HTTPS, use
    - **Google Colab:**
      ```python
      from google.colab import auth
+
      auth.authenticate_user()
      ```
 3. **Copy [`.env.example`](../../.env.example) to `.env`** and fill in your GCP project ID, LLM auth, and optional Slack credentials:
@@ -84,7 +85,7 @@ All currently supported variables read by `packages/briefing/src/briefing/config
 
 ```bash
 uv run ruff check
-uv run ruff format --check packages/briefing tests/unit/briefing tests/integration/briefing
+uv run ruff format --check
 uv run ty check
 uv run pyrefly check packages/briefing tests/unit/briefing tests/integration/briefing --summarize-errors
 uv run pytest --cov=wikiskill --cov=briefing --cov-report=term-missing --cov-fail-under=90 -v
