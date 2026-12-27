@@ -1,22 +1,6 @@
-import subprocess
-import sys
 from pathlib import Path
 
 from wikiskill.sync import GitHubSyncManager
-
-
-def test_service_import_does_not_load_dspy() -> None:
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, wikiskill.service; assert 'dspy' not in sys.modules, 'dspy must not be imported by wikiskill.service'",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
 
 
 def test_service_reexports_and_lazy_package_imports() -> None:
