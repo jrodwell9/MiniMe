@@ -1,7 +1,8 @@
 import json
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 from pydantic import BaseModel, Field
@@ -32,6 +33,118 @@ class WikiUpdateOutput(BaseModel):
     append_log: str = Field(
         description="Single-line summary of session analysis for logs.md"
     )
+
+
+class PatternSkillClassification(BaseModel):
+    """Structured output for classifying a failure pattern into an existing or new domain skill."""
+
+    action: Literal["existing", "create_new"] = Field(
+        description="'existing' to consolidate into an existing domain skill from available_skills_json, or 'create_new' to create a new broad domain skill when no existing skill fits."
+    )
+    skill_name: str = Field(
+        description="Kebab-case domain skill slug (e.g. 'file-editing', 'database-migrations'). NEVER echo the raw pattern_name."
+    )
+    group: str = Field(
+        description="Kebab-case domain group name ('global', an existing group from available_groups_json, or a new domain group)."
+    )
+    description: str = Field(
+        description="Concise 1-sentence summary description of the domain skill's operational purpose."
+    )
+    reasoning: str = Field(
+        default="",
+        description="Brief rationale for selecting an existing skill or creating a new domain skill.",
+    )
+
+
+class PatternDomainClassificationSignature(dspy.Signature):
+    """Classify an extracted failure pattern into either an existing domain skill or a newly created broad operational domain skill.
+    1. Inspect `available_skills_json` and `available_groups_json` to see all skills and groups currently in the marketplace and workspace.
+    2. If an existing skill semantically covers the pattern's operational domain, set `action='existing'` and return that skill's exact `skill_name` and `group`.
+    3. If the pattern comes from a new type of activity not covered by any existing skill, set `action='create_new'` and propose a broad, reusable kebab-case domain `skill_name`, an appropriate `group` (existing or new kebab-case group), and a concise `description`.
+    4. Under NO circumstances should `skill_name` echo the raw `pattern_name` slug."""
+
+    pattern_name: str = dspy.InputField(
+        desc="Kebab-case slug of the extracted failure pattern"
+    )
+    pattern_content: str = dspy.InputField(
+        desc="Markdown content of the extracted failure pattern"
+    )
+    available_skills_json: str = dspy.InputField(
+        desc="JSON list of currently available domain skills ({name, group, description, patterns_addressed})"
+    )
+    available_groups_json: str = dspy.InputField(
+        desc="JSON list of currently available domain groups"
+    )
+    classification: PatternSkillClassification = dspy.OutputField(
+        desc="Structured domain skill classification result"
+    )
+
+
+class PatternDomainClassifier(dspy.Module):
+    """Lightweight DSPy predictor that classifies a failure pattern into an existing or new domain skill."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.predict = dspy.Predict(PatternDomainClassificationSignature)
+
+    def forward(
+        self,
+        pattern_name: str,
+        pattern_content: str,
+        available_skills_json: str,
+        available_groups_json: str,
+    ) -> Any:
+        return self.predict(
+            pattern_name=pattern_name,
+            pattern_content=pattern_content,
+            available_skills_json=available_skills_json,
+            available_groups_json=available_groups_json,
+        )
+
+
+def _slugify_kebab(value: str) -> str:
+    """Normalize an arbitrary label into a lowercase kebab-case slug."""
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", value.strip().lower())
+    return re.sub(r"-{2,}", "-", cleaned).strip("-")
+
+
+def _synthesize_domain_skill_slug(pattern_name: str) -> str:
+    """Derive a broad domain skill slug from a pattern name without echoing the raw pattern slug."""
+    raw_slug = _slugify_kebab(pattern_name)
+    noise_tokens = {
+        "error",
+        "errors",
+        "failure",
+        "failures",
+        "loop",
+        "mismatch",
+        "conflict",
+        "timeout",
+        "issue",
+        "issues",
+        "bug",
+        "exception",
+        "warning",
+        "access",
+        "miss",
+        "leak",
+        "crash",
+        "crashloop",
+        "oom",
+        "divergence",
+        "eviction",
+        "not",
+        "found",
+        "denied",
+    }
+    domain_tokens = [
+        tok for tok in raw_slug.split("-") if tok and tok not in noise_tokens
+    ]
+    base_tokens = domain_tokens[:2] if domain_tokens else ["general"]
+    candidate = f"{'-'.join(base_tokens)}-operations"
+    if candidate == raw_slug:
+        candidate = f"{base_tokens[0]}-domain-skill"
+    return candidate
 
 
 class WikiPatternSynthesisSignature(dspy.Signature):
@@ -88,6 +201,258 @@ class WikiPatternSynthesizer(dspy.Module):
         )
 
 
+_GENERIC_SKILL_TOKENS = frozenset(
+    {
+        "active",
+        "and",
+        "best",
+        "check",
+        "codebase",
+        "configuration",
+        "debugging",
+        "domain",
+        "error",
+        "errors",
+        "execution",
+        "failure",
+        "fix",
+        "for",
+        "from",
+        "guidance",
+        "guidelines",
+        "handling",
+        "loop",
+        "management",
+        "operational",
+        "operations",
+        "pattern",
+        "patterns",
+        "practices",
+        "project",
+        "rules",
+        "safe",
+        "skill",
+        "skills",
+        "the",
+        "tool",
+        "tools",
+        "using",
+        "with",
+        "workflow",
+    }
+)
+
+_FALLBACK_DOMAIN_HINTS: tuple[
+    tuple[tuple[str, ...], tuple[str, ...], str, str, str], ...
+] = (
+    (
+        (
+            "file-",
+            "system-permission",
+            "permission-denied",
+            "edit-string",
+            "file_not_found",
+        ),
+        ("view_file",),
+        "file-editing",
+        "global",
+        "Best practices and guardrails for safe, exact file modifications and path validation.",
+    ),
+    (
+        (
+            "cli-",
+            "subcommand",
+            "unprefixed-python",
+            "command-not-found",
+            "syntax-error",
+        ),
+        ("run_command",),
+        "cli-tool-execution",
+        "python",
+        "Rules for executing python tools, test runners, and linters in the project environment, including handling CLI argument parsing.",
+    ),
+    (
+        (
+            "dependency",
+            "import",
+            "module-resolution",
+            "linting",
+            "type-checking",
+            "bad-dunder-all",
+        ),
+        ("pytest",),
+        "dependency-management",
+        "python",
+        "Standards for adding dependencies, organizing package imports, and ensuring internal project modules are resolvable.",
+    ),
+    (
+        ("contract", "refactor", "attribute-error", "typeerror"),
+        (),
+        "refactoring-api-management",
+        "python",
+        "Best practices for maintaining API contracts during refactoring to prevent TypeError and AttributeError.",
+    ),
+    (
+        ("test-assertion", "test-failure", "test-debugging"),
+        (),
+        "test-debugging",
+        "python",
+        "Rules for diagnosing and fixing test assertion failures and ensuring test expectations are aligned with implementation.",
+    ),
+    (
+        ("git-", "branch-", "commit-", "diff-buffer"),
+        (),
+        "git-workflow",
+        "global",
+        "Best practices for git branch management, commit discipline, and safe updates.",
+    ),
+    (
+        ("llm-", "model-config", "dspy", "provider"),
+        (),
+        "llm-configuration",
+        "ai-engineer",
+        "Rules for configuring LLM providers and resolving model names for the WikiSkill LLM adapter.",
+    ),
+    (
+        (
+            "plugin-",
+            "marketplace",
+            "strict-validation",
+            "hub-sync",
+            "evolution",
+        ),
+        (),
+        "wikiskill",
+        "global",
+        "Self-evolving knowledge and skill harness for Claude Code. Use to discover operational skills, consult diagnostic failure patterns, and record in-flight reflection patterns.",
+    ),
+)
+
+_FALLBACK_GROUP_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("docker", "kubernetes", "k8s", "terraform", "helm", "ci-cd", "deploy"), "devops"),
+    (("sql", "postgres", "alembic", "migration", "firestore", "database"), "data"),
+    (("react", "next", "css", "html", "frontend", "ui", "tailwind"), "frontend"),
+    (("llm", "dspy", "agent", "embedding", "prompt", "model"), "ai-engineer"),
+    (("python", "pytest", "ruff", "uv ", "pyproject", "pip"), "python"),
+)
+
+
+def _tokenize_domain_terms(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", text.lower())
+        if len(tok) >= 3 and tok not in _GENERIC_SKILL_TOKENS
+    }
+
+
+def _infer_fallback_group(full_text: str, available_groups: list[str] | None) -> str:
+    lowered = full_text.lower()
+    for markers, group_name in _FALLBACK_GROUP_HINTS:
+        if any(m in lowered for m in markers):
+            return group_name
+    if available_groups:
+        for grp in available_groups:
+            clean_grp = _slugify_kebab(grp)
+            if clean_grp and clean_grp != "global" and clean_grp in lowered:
+                return clean_grp
+    return "global"
+
+
+def heuristic_classify_pattern(
+    pattern_name: str,
+    pattern_content: str = "",
+    available_skills: list[dict[str, Any]] | None = None,
+    available_groups: list[str] | None = None,
+) -> dict[str, Any]:
+    """Catalog-aware offline/mock fallback classifier when no live small LLM is invoked."""
+    skills_catalog = available_skills or []
+    p_lower = pattern_name.lower()
+    full_text = f"{pattern_name} {pattern_content}".lower()
+
+    # 1. Exact pattern_addressed match against live catalog
+    for skill in skills_catalog:
+        addressed = skill.get("patterns_addressed") or []
+        if pattern_name in addressed:
+            s_name = _slugify_kebab(str(skill.get("name", "")))
+            if s_name:
+                return {
+                    "action": "existing",
+                    "skill_name": s_name,
+                    "group": _slugify_kebab(str(skill.get("group", ""))) or "global",
+                    "description": str(skill.get("description", "")).strip()
+                    or f"Operational guidance for {s_name}.",
+                    "reasoning": "Pattern already listed in skill patterns_addressed.",
+                }
+
+    # 2. Dynamic token overlap against existing marketplace/local skills
+    p_name_tokens = _tokenize_domain_terms(pattern_name)
+    p_all_tokens = _tokenize_domain_terms(full_text)
+    best_skill: dict[str, Any] | None = None
+    best_score = 0
+
+    for skill in skills_catalog:
+        s_name = str(skill.get("name", "")).strip()
+        if not s_name:
+            continue
+        s_name_tokens = _tokenize_domain_terms(s_name)
+        s_desc_tokens = _tokenize_domain_terms(str(skill.get("description", "")))
+        score = (len(s_name_tokens & p_name_tokens) * 3) + len(
+            (s_name_tokens | s_desc_tokens) & p_all_tokens
+        )
+        if score > best_score:
+            best_score = score
+            best_skill = skill
+
+    if best_skill is not None and best_score >= 3:
+        s_name = _slugify_kebab(str(best_skill["name"]))
+        return {
+            "action": "existing",
+            "skill_name": s_name,
+            "group": _slugify_kebab(str(best_skill.get("group", ""))) or "global",
+            "description": str(best_skill.get("description", "")).strip()
+            or f"Operational guidance for {s_name}.",
+            "reasoning": "Matched existing workspace/marketplace skill dynamically.",
+        }
+
+    # 3. Domain affinity hints mapped against existing skills or standard skills
+    existing_by_name = {
+        _slugify_kebab(str(s.get("name", ""))): s
+        for s in skills_catalog
+        if s.get("name")
+    }
+    for name_markers, text_markers, skill_name, grp, desc in _FALLBACK_DOMAIN_HINTS:
+        if any(k in p_lower for k in name_markers) or any(
+            k in full_text for k in text_markers
+        ):
+            matched = existing_by_name.get(skill_name)
+            return {
+                "action": "existing" if matched else "create_new",
+                "skill_name": skill_name,
+                "group": (
+                    _slugify_kebab(str(matched.get("group", "")))
+                    if matched and matched.get("group")
+                    else grp
+                ),
+                "description": (
+                    str(matched.get("description", "")).strip()
+                    if matched and matched.get("description")
+                    else desc
+                ),
+                "reasoning": "Matched domain affinity hint.",
+            }
+
+    # 4. Synthesize a new broad domain skill for unfamiliar activity domains
+    new_skill = _synthesize_domain_skill_slug(pattern_name)
+    inferred_group = _infer_fallback_group(full_text, available_groups)
+    return {
+        "action": "existing" if new_skill in existing_by_name else "create_new",
+        "skill_name": new_skill,
+        "group": inferred_group,
+        "description": f"Operational guidance synthesized for {new_skill.replace('-', ' ')}.",
+        "reasoning": "No existing skill matched; created new domain skill.",
+    }
+
+
 class WikiSkillLLMAdapter:
     """Adaptable multi-provider LLM execution layer powered by DSPy."""
 
@@ -99,6 +464,8 @@ class WikiSkillLLMAdapter:
         api_key: str | None = None,
         api_base: str | None = None,
         compiled_wiki_module_path: str | Path | None = None,
+        classifier_model: str | None = None,
+        classifier_lm: Any | None = None,
         **lm_kwargs: Any,
     ) -> None:
         self.model = model
@@ -107,17 +474,16 @@ class WikiSkillLLMAdapter:
         self.api_key = api_key
         self.api_base = api_base
         self.lm_kwargs = lm_kwargs
+        self.classifier_model = classifier_model
+        self._classifier_lm = classifier_lm
         self.wiki_synthesizer = WikiPatternSynthesizer(
             compiled_path=compiled_wiki_module_path
         )
+        self.pattern_classifier = PatternDomainClassifier()
 
-    def resolve_model_name(self) -> str:
-        """Resolve the target DSPy model string from explicit args or environment variables."""
-        if self.model:
-            return self.model
-        env_model = os.environ.get("WIKISKILL_MODEL")
-        if env_model:
-            return env_model
+    @staticmethod
+    def _resolve_small_provider_model() -> str | None:
+        """Resolve a small/fast default model from configured provider API key env vars."""
         if os.environ.get("OPENROUTER_API_KEY"):
             return "openrouter/google/gemini-2.5-flash"
         if os.environ.get("ANTHROPIC_API_KEY"):
@@ -126,24 +492,130 @@ class WikiSkillLLMAdapter:
             return "gemini/gemini-2.5-flash"
         if os.environ.get("OPENAI_API_KEY"):
             return "openai/gpt-4o-mini"
+        return None
+
+    def resolve_model_name(self) -> str:
+        """Resolve the target DSPy model string from explicit args or environment variables."""
+        if self.model:
+            return self.model
+        env_model = os.environ.get("WIKISKILL_MODEL")
+        if env_model:
+            return env_model
+        provider_default = self._resolve_small_provider_model()
+        if provider_default:
+            return provider_default
         raise LLMConfigurationError(
             "No LLM provider configured for WikiSkill. Set WIKISKILL_MODEL or one of "
             "OPENROUTER_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY, "
             "pass --model <provider/model>, or run with --mock for heuristic mode."
         )
 
-    def get_lm(self) -> Any:
-        """Return the configured DSPy LM instance, initializing it lazily if needed."""
-        if self._lm is not None:
-            return self._lm
-        model_name = self.resolve_model_name()
+    def resolve_classifier_model_name(self) -> str:
+        """Resolve a small/fast DSPy model string for dynamic pattern-to-skill classification."""
+        if self.classifier_model:
+            return self.classifier_model
+        env_classifier = os.environ.get("WIKISKILL_CLASSIFIER_MODEL")
+        if env_classifier:
+            return env_classifier
+        provider_default = self._resolve_small_provider_model()
+        if provider_default:
+            return provider_default
+        return self.resolve_model_name()
+
+    def _build_lm(self, model_name: str) -> Any:
         kwargs: dict[str, Any] = dict(self.lm_kwargs)
         if self.api_key:
             kwargs["api_key"] = self.api_key
         if self.api_base:
             kwargs["api_base"] = self.api_base
-        self._lm = dspy.LM(model_name, **kwargs)
+        return dspy.LM(model_name, **kwargs)
+
+    def get_lm(self) -> Any:
+        """Return the configured DSPy LM instance, initializing it lazily if needed."""
+        if self._lm is not None:
+            return self._lm
+        self._lm = self._build_lm(self.resolve_model_name())
         return self._lm
+
+    def get_classifier_lm(self) -> Any:
+        """Return the small/fast DSPy LM instance used for pattern-to-skill classification."""
+        if self._classifier_lm is not None:
+            return self._classifier_lm
+        if self.classifier_model or os.environ.get("WIKISKILL_CLASSIFIER_MODEL"):
+            self._classifier_lm = self._build_lm(self.resolve_classifier_model_name())
+            return self._classifier_lm
+        if self._lm is not None:
+            return self._lm
+        self._classifier_lm = self._build_lm(self.resolve_classifier_model_name())
+        return self._classifier_lm
+
+    def classify_pattern_to_domain_skill(
+        self,
+        pattern_name: str,
+        pattern_content: str = "",
+        available_skills: list[dict[str, Any]] | None = None,
+        available_groups: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Classify a failure pattern into an existing or newly created domain skill using a small LLM."""
+        skills_catalog = available_skills or []
+        groups_catalog = available_groups or ["global"]
+
+        if self.mock:
+            return heuristic_classify_pattern(
+                pattern_name=pattern_name,
+                pattern_content=pattern_content,
+                available_skills=skills_catalog,
+                available_groups=groups_catalog,
+            )
+
+        lm = self.get_classifier_lm()
+        with dspy.context(lm=lm):
+            prediction = self.pattern_classifier(
+                pattern_name=pattern_name,
+                pattern_content=pattern_content,
+                available_skills_json=json.dumps(skills_catalog),
+                available_groups_json=json.dumps(groups_catalog),
+            )
+
+        raw_cls = getattr(prediction, "classification", prediction)
+        if isinstance(raw_cls, PatternSkillClassification):
+            parsed = raw_cls
+        elif isinstance(raw_cls, dict):
+            parsed = PatternSkillClassification.model_validate(raw_cls)
+        else:
+            parsed = PatternSkillClassification.model_validate_json(str(raw_cls))
+
+        raw_pattern_slug = _slugify_kebab(pattern_name)
+        skill_name = _slugify_kebab(parsed.skill_name)
+        if not skill_name or skill_name == raw_pattern_slug:
+            skill_name = _synthesize_domain_skill_slug(pattern_name)
+
+        existing_names = {
+            _slugify_kebab(str(s.get("name", ""))): s
+            for s in skills_catalog
+            if s.get("name")
+        }
+        if skill_name in existing_names:
+            action = "existing"
+            existing_group = _slugify_kebab(
+                str(existing_names[skill_name].get("group", ""))
+            )
+            group = _slugify_kebab(parsed.group) or existing_group or "global"
+        else:
+            action = "create_new"
+            group = _slugify_kebab(parsed.group) or "global"
+
+        description = (
+            parsed.description.strip()
+            or f"Operational guidance synthesized for {skill_name}."
+        )
+        return {
+            "action": action,
+            "skill_name": skill_name,
+            "group": group,
+            "description": description,
+            "reasoning": parsed.reasoning.strip(),
+        }
 
     def synthesize_wiki_update(
         self,
