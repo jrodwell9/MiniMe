@@ -36,7 +36,13 @@ Because every machine talks to the same Cloud Firestore database over HTTPS, use
   BRIEFING_FIRESTORE_DATABASE=(default)
   # Optional namespace prefix so dev experiments don't touch production docs:
   BRIEFING_FIRESTORE_PREFIX=dev_
+  # Antigravity SDK backend (ADR-003): gemini | vertex | litert | openai_local
+  BRIEFING_LLM_BACKEND=gemini
+  # Required for BRIEFING_LLM_BACKEND=gemini and M4 TTS (omit for vertex/local M1-M3):
   GEMINI_API_KEY=your-google-ai-key
+  # Optional local model overrides (when BRIEFING_LLM_BACKEND=openai_local or litert):
+  # BRIEFING_LOCAL_BASE_URL=http://localhost:11434/v1
+  # BRIEFING_LITERT_MODEL_PATH=/path/to/gemma-4-26B-A4B-it.litertlm
   BRIEFING_FEEDBACK_BASE_URL=https://your-app.web.app
   ```
   > **Tip:** Set `BRIEFING_FIRESTORE_PREFIX=dev_` in your laptop/PC experiment `.env` so test runs never pollute live production mornings (`""` prefix).

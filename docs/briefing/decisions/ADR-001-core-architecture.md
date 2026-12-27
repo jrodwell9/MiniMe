@@ -1,6 +1,6 @@
 # ADR-001: Core Stack, Cloud Persistence, Alerting & Second Brain
 
-- **Status:** Accepted (`2026-12-13`, amended by [ADR-002](ADR-002-firebase-feedback-app.md))
+- **Status:** Accepted (`2026-12-13`, amended by [ADR-002](ADR-002-firebase-feedback-app.md) and [ADR-003](ADR-003-antigravity-sdk-agent-harness.md))
 - **Project:** Daily Briefing (`packages/briefing/`)
 
 ## Context
@@ -11,7 +11,7 @@ We are building an automated daily AI/DS/SWE briefing system with a 2-page A4 pr
 | Area | Decision | Rejected Alternatives | Why |
 | :--- | :--- | :--- | :--- |
 | **Live Persistence** | **Cloud Firestore** (`BriefingStore` + `InMemoryBriefingStore`) | Synced SQLite `.db`, Turso, Cloud SQL Postgres | Free-tier, 100% GCP (via ADC), true multi-writer across laptop, GPU PC, Linux server, and Colab without SQLite file-sync corruption or paid Postgres instances. |
-| **LLM Framework & Routing** | **DSPy + Pydantic** (`Gemini Flash` scorer -> `Gemini Pro` synthesizer/scriptwriter) | Direct provider SDKs, local-only Ollama | Matches `packages/wikiskill`, keeps all cloud LLM/TTS/storage in Google Cloud, and lets M2 optimize prompts from feedback. |
+| **LLM Framework & Routing** | **Google Antigravity Python SDK + Pydantic** (`gemini-3.5-flash-lite` / `gemini-helium` cloud, or swappable `LiteRTAgentConfig` / `LocalOpenAIAgentConfig` local models; [ADR-003](ADR-003-antigravity-sdk-agent-harness.md)) | DSPy + Pydantic (superseded by ADR-003), `agy -p` CLI subprocess, direct `google-genai` without harness | Stateful tool-capable Python agent runtime with `response_schema`, `SKILL.md` playbooks, `BudgetConfig` caps, and one-flag switching between Gemini API, Vertex ADC, LiteRT, and Ollama/vLLM. |
 | **Podcast Audio & Hosting** | **Gemini Multi-Speaker TTS** + `ffmpeg` (`-16 LUFS`) -> **GCS Private RSS** | ElevenLabs + Cloudflare R2 | Keeps LLM, TTS, and RSS storage in one GCP stack with an unguessable private feed URL auto-synced by mobile podcast apps. |
 | **Alerting & Print Fallback** | **Slack** (`SLACK_BOT_TOKEN` + `files_upload_v2`, optional webhook) | Gmail / SMTP | Cleaner Block Kit failure alerts and direct 2-page PDF upload into Slack if the home printer is offline. |
 | **Morning Print & Schedule** | **Linux Home Server** (`systemd`/cron + **CUPS/IPP**, 06:30 ready, **Mon-Fri + Sun Weekly**) | Windows sleep-wake Task Scheduler | Always-on Linux server avoids laptop wake reliability issues; 2-column broadsheet fits strictly on 2 pages (1 duplex sheet). |
