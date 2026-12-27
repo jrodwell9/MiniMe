@@ -3,10 +3,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from google.api_core.exceptions import GoogleAPICallError
-from google.cloud.firestore_v1.base_query import FieldFilter
-from pydantic import ValidationError
-
 from briefing.config import StorageConfig
 from briefing.models import (
     BriefingItemRecord,
@@ -22,6 +18,9 @@ from briefing.store import (
     StoreError,
     create_store,
 )
+from google.api_core.exceptions import GoogleAPICallError
+from google.cloud.firestore_v1.base_query import FieldFilter
+from pydantic import ValidationError
 
 
 class _FakeSnapshot:
