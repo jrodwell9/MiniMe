@@ -16,6 +16,12 @@ members = ["packages/*"]
 wikiskill = { workspace = true }
 briefing = { workspace = true }
 
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["briefing", "wikiskill"]
+
 [tool.pyrefly]
 project-includes = [
     "**/*.py*",

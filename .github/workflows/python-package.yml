@@ -31,9 +31,13 @@ jobs:
     - name: Lint
       run: |
         uv run ruff check
+    - name: Format Check
+      run: |
+        uv run ruff format --check
     - name: Type Check
       run: |
         uv run ty check
+        uv run pyrefly check packages/briefing tests/unit/briefing tests/integration/briefing --summarize-errors
     - name: Test with pytest and coverage
       run: |
-        uv run pytest --cov=wikiskill --cov-report=term-missing --cov-fail-under=90
+        uv run pytest --cov=wikiskill --cov=briefing --cov-report=term-missing --cov-fail-under=90
