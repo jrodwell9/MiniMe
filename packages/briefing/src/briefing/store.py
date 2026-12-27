@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -167,7 +167,7 @@ class FirestoreBriefingStore:
         self._client = client
 
     @contextmanager
-    def _wrap_errors(self, context: str) -> Iterator[None]:
+    def _wrap_errors(self, context: str) -> Generator[None]:
         try:
             yield
         except StoreError:
