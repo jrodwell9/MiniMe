@@ -3,12 +3,17 @@ import os
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import dspy
 
-from .llm import WikiSkillLLMAdapter
+from .llm import (
+    LLMConfigurationError,
+    WikiSkillLLMAdapter,
+    heuristic_classify_pattern,
+)
 from .marketplace import MarketplaceManager, bump_plugin_version
 from .sync import GitHubSyncManager, _parse_frontmatter, ensure_agent_links
 
@@ -686,6 +691,7 @@ class WikiSkillCuratorAgent:
             extracted_patterns=extracted_patterns,
             existing_proposals=valid_proposals,
             dry_run=dry_run,
+            llm_adapter=self.llm_adapter,
         )
 
         return {
@@ -695,119 +701,101 @@ class WikiSkillCuratorAgent:
         }
 
     @classmethod
+    def _collect_available_skills_and_groups(
+        cls, tools: CuratorSandboxTools
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Discover live skills and domain groups from the hub marketplace and local workspace."""
+        skills_by_name: dict[str, dict[str, Any]] = {}
+        groups: set[str] = {"global"}
+
+        hub_groups = tools.list_hub_groups_and_plugins(branch="main")
+        for grp, plugins in hub_groups.items():
+            if grp:
+                groups.add(grp)
+            for plugin in plugins:
+                s_name = str(plugin.get("name", "")).strip()
+                if not s_name:
+                    continue
+                skills_by_name[s_name] = {
+                    "name": s_name,
+                    "group": str(plugin.get("group") or grp or "global"),
+                    "description": str(plugin.get("description") or ""),
+                    "patterns_addressed": [],
+                }
+
+        local_state = tools.list_local_skills_and_patterns()
+        for s_name in local_state.get("skills", []):
+            existing_content, existing_pats, existing_desc = (
+                cls._read_existing_skill_state(tools, f"skills/{s_name}/SKILL.md")
+            )
+            fm = _parse_frontmatter(existing_content) if existing_content else {}
+            grp = str(fm.get("group") or "").strip()
+            prior = skills_by_name.get(s_name, {})
+            resolved_grp = grp or str(prior.get("group") or "global")
+            if resolved_grp:
+                groups.add(resolved_grp)
+            skills_by_name[s_name] = {
+                "name": s_name,
+                "group": resolved_grp,
+                "description": existing_desc or str(prior.get("description") or ""),
+                "patterns_addressed": existing_pats,
+            }
+
+        return list(skills_by_name.values()), sorted(groups)
+
+    @classmethod
+    def classify_pattern_to_domain_skill(
+        cls,
+        pattern_name: str,
+        content: str = "",
+        available_skills: list[dict[str, Any]] | None = None,
+        available_groups: list[str] | None = None,
+        llm_adapter: WikiSkillLLMAdapter | None = None,
+    ) -> dict[str, Any]:
+        """Dynamically classify a pattern into an existing or newly created domain skill via a small LLM."""
+        if llm_adapter is not None and not llm_adapter.mock:
+            try:
+                return llm_adapter.classify_pattern_to_domain_skill(
+                    pattern_name=pattern_name,
+                    pattern_content=content,
+                    available_skills=available_skills,
+                    available_groups=available_groups,
+                )
+            except (
+                LLMConfigurationError,
+                ValueError,
+                RuntimeError,
+                json.JSONDecodeError,
+            ):
+                pass
+        return heuristic_classify_pattern(
+            pattern_name=pattern_name,
+            pattern_content=content,
+            available_skills=available_skills,
+            available_groups=available_groups,
+        )
+
+    @classmethod
     def map_pattern_to_domain_skill(
-        cls, pattern_name: str, content: str = ""
+        cls,
+        pattern_name: str,
+        content: str = "",
+        available_skills: list[dict[str, Any]] | None = None,
+        available_groups: list[str] | None = None,
+        llm_adapter: WikiSkillLLMAdapter | None = None,
     ) -> tuple[str, str, str]:
-        """Map a failure pattern to a canonical domain skill name, group, and summary description."""
-        p_name = pattern_name.lower()
-        full_text = f"{pattern_name} {content}".lower()
-
-        if (
-            any(
-                k in p_name
-                for k in (
-                    "file-",
-                    "system-permission",
-                    "permission-denied",
-                    "edit-string",
-                    "file_not_found",
-                )
-            )
-            or "view_file" in full_text
-        ):
-            return (
-                "file-editing",
-                "global",
-                "Best practices and guardrails for safe, exact file modifications and path validation.",
-            )
-        if (
-            any(
-                k in p_name
-                for k in (
-                    "cli-",
-                    "subcommand",
-                    "unprefixed-python",
-                    "command-not-found",
-                    "syntax-error",
-                )
-            )
-            or "run_command" in full_text
-        ):
-            return (
-                "cli-tool-execution",
-                "python",
-                "Rules for executing python tools, test runners, and linters in the project environment, including handling CLI argument parsing.",
-            )
-        if (
-            any(
-                k in p_name
-                for k in (
-                    "dependency",
-                    "import",
-                    "module-resolution",
-                    "linting",
-                    "type-checking",
-                    "bad-dunder-all",
-                )
-            )
-            or "pytest" in full_text
-        ):
-            return (
-                "dependency-management",
-                "python",
-                "Standards for adding dependencies, organizing package imports, and ensuring internal project modules are resolvable.",
-            )
-        if any(
-            k in p_name
-            for k in ("contract", "refactor", "attribute-error", "typeerror")
-        ):
-            return (
-                "refactoring-api-management",
-                "python",
-                "Best practices for maintaining API contracts during refactoring to prevent TypeError and AttributeError.",
-            )
-        if any(
-            k in p_name for k in ("test-assertion", "test-failure", "test-debugging")
-        ):
-            return (
-                "test-debugging",
-                "python",
-                "Rules for diagnosing and fixing test assertion failures and ensuring test expectations are aligned with implementation.",
-            )
-        if any(k in p_name for k in ("git-", "branch-", "commit-", "diff-buffer")):
-            return (
-                "git-workflow",
-                "global",
-                "Best practices for git branch management, commit discipline, and safe updates.",
-            )
-        if any(k in p_name for k in ("llm-", "model-config", "dspy", "provider")):
-            return (
-                "llm-configuration",
-                "ai-engineer",
-                "Rules for configuring LLM providers and resolving model names for the WikiSkill LLM adapter.",
-            )
-        if any(
-            k in p_name
-            for k in (
-                "plugin-",
-                "marketplace",
-                "strict-validation",
-                "hub-sync",
-                "evolution",
-            )
-        ):
-            return (
-                "wikiskill",
-                "global",
-                "Self-evolving knowledge and skill harness for Claude Code. Use to discover operational skills, consult diagnostic failure patterns, and record in-flight reflection patterns.",
-            )
-
+        """Map a failure pattern to a canonical or newly created domain skill name, group, and summary description."""
+        classified = cls.classify_pattern_to_domain_skill(
+            pattern_name=pattern_name,
+            content=content,
+            available_skills=available_skills,
+            available_groups=available_groups,
+            llm_adapter=llm_adapter,
+        )
         return (
-            "cli-tool-execution"
-            if "python" in full_text or "command" in full_text
-            else "file-editing",
-            "global",
-            f"Operational guidance synthesized for {pattern_name}.",
+            classified["skill_name"],
+            classified["group"],
+            classified["description"],
         )
 
     @staticmethod
@@ -851,43 +839,55 @@ class WikiSkillCuratorAgent:
         return rules
 
     @classmethod
-    def _reconcile_patterns_into_skills(
+    def _merge_patterns_into_proposals(
         cls,
-        tools: CuratorSandboxTools,
-        session_id: str,
         extracted_patterns: list[dict[str, Any]],
         existing_proposals: list[dict[str, Any]],
-        dry_run: bool,
-    ) -> list[dict[str, Any]]:
-        """Ensure every extracted pattern is consolidated into a domain skill, and write skills to disk if not dry_run."""
+        available_skills: list[dict[str, Any]] | None = None,
+        available_groups: list[str] | None = None,
+        llm_adapter: WikiSkillLLMAdapter | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Group existing proposals by skill and merge unaddressed patterns into domain skills."""
         proposals_by_skill: dict[str, dict[str, Any]] = {}
         addressed_patterns: set[str] = set()
+        skills_catalog = list(available_skills or [])
+        groups_catalog = list(available_groups or ["global"])
 
-        for p in existing_proposals:
-            s_name = p.get("name")
-            if not s_name:
+        for proposal in existing_proposals:
+            skill_name = proposal.get("name")
+            if not skill_name:
                 continue
-            proposals_by_skill[s_name] = dict(p)
-            for pat in p.get("patterns_addressed", []):
-                addressed_patterns.add(pat)
+            entry = dict(proposal)
+            if "rules" in entry and isinstance(entry["rules"], list):
+                entry["rules"] = list(entry["rules"])
+            if "patterns_addressed" in entry and isinstance(
+                entry["patterns_addressed"], list
+            ):
+                entry["patterns_addressed"] = list(entry["patterns_addressed"])
+            proposals_by_skill[skill_name] = entry
+            addressed_patterns.update(entry.get("patterns_addressed", []))
 
-        unaddressed = [
-            p
-            for p in extracted_patterns
-            if p.get("name") and p["name"] not in addressed_patterns
-        ]
-
-        for pat_dict in unaddressed:
-            pat_name = pat_dict["name"]
+        for pat_dict in extracted_patterns:
+            pat_name = pat_dict.get("name")
+            if not pat_name or pat_name in addressed_patterns:
+                continue
             pat_content = pat_dict.get("content", "")
-            target_skill, grp, desc = cls.map_pattern_to_domain_skill(
-                pat_name, pat_content
+            classified = cls.classify_pattern_to_domain_skill(
+                pattern_name=pat_name,
+                content=pat_content,
+                available_skills=skills_catalog,
+                available_groups=groups_catalog,
+                llm_adapter=llm_adapter,
             )
+            target_skill = classified["skill_name"]
+            grp = classified["group"]
+            desc = classified["description"]
+            action = "create" if classified["action"] == "create_new" else "update"
             pat_rules = cls._extract_fix_or_rules(pat_content)
 
             if target_skill not in proposals_by_skill:
                 proposals_by_skill[target_skill] = {
-                    "action": "update",
+                    "action": action,
                     "name": target_skill,
                     "group": grp,
                     "description": desc,
@@ -895,107 +895,214 @@ class WikiSkillCuratorAgent:
                     "rules": list(pat_rules),
                     "patterns_addressed": [pat_name],
                 }
-            else:
-                existing_entry = proposals_by_skill[target_skill]
-                pats_list = existing_entry.setdefault("patterns_addressed", [])
-                if pat_name not in pats_list:
-                    pats_list.append(pat_name)
-                rules_list = existing_entry.setdefault("rules", [])
-                for r in pat_rules:
-                    if r not in rules_list:
-                        rules_list.append(r)
+                if not any(s.get("name") == target_skill for s in skills_catalog):
+                    skills_catalog.append(
+                        {
+                            "name": target_skill,
+                            "group": grp,
+                            "description": desc,
+                            "patterns_addressed": [pat_name],
+                        }
+                    )
+                if grp and grp not in groups_catalog:
+                    groups_catalog.append(grp)
+                continue
+
+            existing_entry = proposals_by_skill[target_skill]
+            pats_list = existing_entry.setdefault("patterns_addressed", [])
+            if pat_name not in pats_list:
+                pats_list.append(pat_name)
+            rules_list = existing_entry.setdefault("rules", [])
+            for rule in pat_rules:
+                if rule not in rules_list:
+                    rules_list.append(rule)
+
+        return proposals_by_skill
+
+    @classmethod
+    def _normalize_skill_proposal(
+        cls, skill_name: str, prop: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Ensure proposal has a resolved domain group and deduplicated patterns."""
+        normalized = dict(prop)
+        normalized["group"] = normalized.get("group") or cls.infer_skill_group(
+            skill_name, {}
+        )
+        normalized["patterns_addressed"] = list(
+            dict.fromkeys(normalized.get("patterns_addressed", []))
+        )
+        return normalized
+
+    @staticmethod
+    def _read_existing_skill_state(
+        tools: CuratorSandboxTools, skill_rel: str
+    ) -> tuple[str, list[str], str | None]:
+        """Read existing local SKILL.md content, patterns_addressed, and description if present."""
+        try:
+            existing_content = tools.read_local_file(skill_rel)
+        except FileNotFoundError, OSError:
+            return "", [], None
+        fm = _parse_frontmatter(existing_content)
+        raw = fm.get("patterns_addressed") or fm.get("patterns") or []
+        existing_pats = [raw] if isinstance(raw, str) else list(raw)
+        existing_desc = fm.get("description") or None
+        return existing_content, existing_pats, existing_desc
+
+    @staticmethod
+    def _load_template(template_name: str) -> str:
+        """Load a static markdown template from the packaged `wikiskill.templates` resources."""
+        return (
+            resources.files("wikiskill.templates")
+            .joinpath(template_name)
+            .read_text(encoding="utf-8")
+        )
+
+    @classmethod
+    def _render_skill_markdown(
+        cls,
+        skill_name: str,
+        group: str,
+        description: str,
+        session_id: str,
+        patterns: list[str],
+        rules: list[str],
+        existing_content: str = "",
+    ) -> str:
+        """Render SKILL.md content from static templates, appending new rules when an existing skill body is present."""
+        patterns_block = ""
+        if patterns:
+            pats_yaml = "\n".join(f"  - {p}" for p in patterns)
+            patterns_block = f"\npatterns_addressed:\n{pats_yaml}"
+
+        parts = existing_content.split("---", 2) if existing_content else []
+        if len(parts) == 3:
+            body = parts[2].strip()
+            new_rules = [r for r in rules if r not in body]
+            if new_rules:
+                rules_addition = "\n".join(f"- {r}" for r in new_rules)
+                body = f"{body}\n\n### Additional Guidelines\n{rules_addition}"
+        else:
+            rules_md = (
+                "\n".join(f"- {r}" for r in rules)
+                if rules
+                else "- Follow project guidelines."
+            )
+            body_template = cls._load_template("skill_body.md.tmpl")
+            body = body_template.format(name=skill_name, rules_md=rules_md).strip()
+
+        skill_template = cls._load_template("skill.md.tmpl")
+        rendered = skill_template.format(
+            name=skill_name,
+            group=group,
+            description=description,
+            status="active",
+            origin_session=session_id,
+            patterns_block=patterns_block,
+            body=body,
+        )
+        return rendered.strip() + "\n"
+
+    @classmethod
+    def _render_purpose_markdown(
+        cls, group: str, session_id: str, patterns: list[str]
+    ) -> str:
+        """Render PURPOSE.md from the static template tracking session origin and addressed failure patterns."""
+        pat_bullets = "\n".join(f"- `{p}`" for p in patterns)
+        purpose_template = cls._load_template("purpose.md.tmpl")
+        rendered = purpose_template.format(
+            origin_session=session_id,
+            status="active",
+            group=group,
+            patterns_bullets=pat_bullets,
+        )
+        return rendered.strip() + "\n"
+
+    @classmethod
+    def _persist_reconciled_skill(
+        cls,
+        tools: CuratorSandboxTools,
+        session_id: str,
+        skill_name: str,
+        prop: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Merge disk skill state with the reconciled proposal and write SKILL.md and PURPOSE.md."""
+        skill_rel = f"skills/{skill_name}/SKILL.md"
+        purpose_rel = f"skills/{skill_name}/PURPOSE.md"
+        existing_content, existing_pats, existing_desc = cls._read_existing_skill_state(
+            tools, skill_rel
+        )
+
+        updated_prop = dict(prop)
+        grp = updated_prop["group"]
+        desc = (
+            existing_desc
+            or updated_prop.get("description")
+            or f"Operational guidance for {skill_name}."
+        )
+        all_pats = list(
+            dict.fromkeys(
+                list(existing_pats) + updated_prop.get("patterns_addressed", [])
+            )
+        )
+        updated_prop["patterns_addressed"] = all_pats
+
+        skill_md = cls._render_skill_markdown(
+            skill_name=skill_name,
+            group=grp,
+            description=desc,
+            session_id=session_id,
+            patterns=all_pats,
+            rules=updated_prop.get("rules", []),
+            existing_content=existing_content,
+        )
+        purpose_md = cls._render_purpose_markdown(
+            group=grp,
+            session_id=session_id,
+            patterns=all_pats,
+        )
+        tools.write_local_file(skill_rel, skill_md)
+        tools.write_local_file(purpose_rel, purpose_md)
+        return updated_prop
+
+    @classmethod
+    def _reconcile_patterns_into_skills(
+        cls,
+        tools: CuratorSandboxTools,
+        session_id: str,
+        extracted_patterns: list[dict[str, Any]],
+        existing_proposals: list[dict[str, Any]],
+        dry_run: bool,
+        llm_adapter: WikiSkillLLMAdapter | None = None,
+    ) -> list[dict[str, Any]]:
+        """Ensure every extracted pattern is consolidated into a domain skill, and write skills to disk if not dry_run."""
+        available_skills, available_groups = cls._collect_available_skills_and_groups(
+            tools
+        )
+        proposals_by_skill = cls._merge_patterns_into_proposals(
+            extracted_patterns=extracted_patterns,
+            existing_proposals=existing_proposals,
+            available_skills=available_skills,
+            available_groups=available_groups,
+            llm_adapter=llm_adapter,
+        )
 
         final_proposals: list[dict[str, Any]] = []
         for skill_name, prop in proposals_by_skill.items():
-            grp = prop.get("group") or cls.infer_skill_group(skill_name, {})
-            prop["group"] = grp
-            desc = prop.get("description") or f"Operational guidance for {skill_name}."
-            patterns = list(dict.fromkeys(prop.get("patterns_addressed", [])))
-            prop["patterns_addressed"] = patterns
-            rules = prop.get("rules", [])
-
+            normalized = cls._normalize_skill_proposal(skill_name, prop)
             if not dry_run:
-                skill_rel = f"skills/{skill_name}/SKILL.md"
-                purpose_rel = f"skills/{skill_name}/PURPOSE.md"
-                existing_content = ""
-                existing_pats: list[str] = []
-                try:
-                    existing_content = tools.read_local_file(skill_rel)
-                    fm = _parse_frontmatter(existing_content)
-                    raw = fm.get("patterns_addressed") or fm.get("patterns") or []
-                    existing_pats = [raw] if isinstance(raw, str) else list(raw)
-                    if fm.get("description"):
-                        desc = fm["description"]
-                except FileNotFoundError, OSError:
-                    pass
-
-                all_pats = list(dict.fromkeys(list(existing_pats) + patterns))
-                prop["patterns_addressed"] = all_pats
-
-                pats_yaml = "\n".join(f"  - {p}" for p in all_pats)
-                pats_block = f"\npatterns_addressed:\n{pats_yaml}" if all_pats else ""
-
-                if existing_content and "---" in existing_content:
-                    body = existing_content.split("---", 2)[2].strip()
-                    new_rules_to_add = [r for r in rules if r not in body]
-                    if new_rules_to_add:
-                        rules_addition = "\n".join(f"- {r}" for r in new_rules_to_add)
-                        body = f"{body}\n\n### Additional Guidelines\n{rules_addition}"
-                    updated_skill_md = f"""---
-name: {skill_name}
-group: {grp}
-description: {desc}
-status: active
-origin_session: {session_id}
-{pats_block.strip()}
----
-
-{body}
-"""
-                else:
-                    rules_md = (
-                        "\n".join(f"- {r}" for r in rules)
-                        if rules
-                        else "- Follow project guidelines."
-                    )
-                    updated_skill_md = f"""---
-name: {skill_name}
-group: {grp}
-description: {desc}
-status: active
-origin_session: {session_id}
-{pats_block.strip()}
----
-
-# Operational Rules
-
-## Trigger
-Apply when performing {skill_name} operations in this codebase.
-
-## Rules
-{rules_md}
-"""
-
-                pat_bullets = "\n".join(f"- `{p}`" for p in all_pats)
-                updated_purpose_md = f"""# Purpose & Origin
-
-## Origin
-Origin Session: {session_id}
-Status: active
-Group: {grp}
-
-## Patterns Addressed
-{pat_bullets}
-"""
-                tools.write_local_file(skill_rel, updated_skill_md.strip() + "\n")
-                tools.write_local_file(purpose_rel, updated_purpose_md.strip() + "\n")
-
-            final_proposals.append(prop)
+                normalized = cls._persist_reconciled_skill(
+                    tools=tools,
+                    session_id=session_id,
+                    skill_name=skill_name,
+                    prop=normalized,
+                )
+            final_proposals.append(normalized)
 
         return final_proposals
 
-    @staticmethod
+    @classmethod
     def _mock_curate_skills(
+        cls,
         tools: CuratorSandboxTools,
         session_id: str,
         extracted_patterns: list[dict[str, Any]],
@@ -1052,16 +1159,18 @@ Group: {grp}
             }
             proposals.append(proposal)
             if not dry_run:
-                rules_md = "\n".join(f"- {r}" for r in rules)
-                skill_md = (
-                    f"---\nname: {skill_name}\ngroup: {grp}\ndescription: {desc}\nstatus: active\n"
-                    f"origin_session: {session_id}\npatterns_addressed:\n  - {pat_slug}\n---\n\n"
-                    f"# Operational Rules\n\n## Trigger\nApply when working with {skill_name} operations in this codebase.\n\n"
-                    f"## Rules\n{rules_md}\n"
+                skill_md = cls._render_skill_markdown(
+                    skill_name=skill_name,
+                    group=grp,
+                    description=desc,
+                    session_id=session_id,
+                    patterns=[pat_slug],
+                    rules=rules,
                 )
-                purpose_md = (
-                    f"# Purpose & Origin\n\n## Origin\nOrigin Session: {session_id}\nStatus: active\nGroup: {grp}\n\n"
-                    f"## Patterns Addressed\n- `{pat_slug}`\n"
+                purpose_md = cls._render_purpose_markdown(
+                    group=grp,
+                    session_id=session_id,
+                    patterns=[pat_slug],
                 )
                 tools.write_local_file(f"skills/{skill_name}/SKILL.md", skill_md)
                 tools.write_local_file(f"skills/{skill_name}/PURPOSE.md", purpose_md)

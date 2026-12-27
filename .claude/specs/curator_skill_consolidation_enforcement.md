@@ -24,21 +24,16 @@ In `WikiSkillCuratorAgent.curate_local_session`:
 - For each valid proposal returned by the ReAct agent:
   - If `dry_run=False` and the skill files have not yet been written to disk (or are missing the new rules/patterns), the curator automatically constructs and writes `skills/<name>/SKILL.md` and `skills/<name>/PURPOSE.md` using `tools.write_local_file`.
 
-### 2.3 Deterministic Pattern-to-Skill Fallback Reconciliation
-If the ReAct agent returns zero valid skill proposals or fails to update any skills on disk:
-- The curator triggers `reconcile_patterns_into_skills(tools, session_id, patterns, dry_run)`:
-  - Maps pattern slugs and text to canonical domain skills and groups:
-    - `file-*`, `system-*` $\to$ `file-editing` (`group: global`)
-    - `cli-*`, `*subcommand*`, `*command-not-found*`, `unprefixed-*` $\to$ `cli-tool-execution` (`group: python`)
-    - `python-*`, `*import*`, `*module*`, `*dependency*`, `*linting*` $\to$ `dependency-management` (`group: python`)
-    - `refactor-*`, `*contract*`, `*mismatch*` $\to$ `refactoring-api-management` (`group: python`)
-    - `test-*`, `*assertion*` $\to$ `test-debugging` (`group: python`)
-    - `git-*` $\to$ `git-workflow` (`group: global`)
-    - `llm-*`, `*model-config*` $\to$ `llm-configuration` (`group: ai-engineer`)
-    - `*plugin*`, `*marketplace*`, `*validation*` $\to$ `wikiskill` (`group: global`)
-  - Merges the pattern into the target skill's `patterns_addressed` in frontmatter and appends rule / problem / fix sections to `SKILL.md` and `PURPOSE.md`.
-  - When `dry_run=False`, writes the updated skill files via `tools.write_local_file`.
-  - Returns the reconciled proposals with valid `name`, `group`, `rules`, and `patterns_addressed`.
+### 2.3 Dynamic Pattern-to-Skill Fallback Reconciliation (Small LLM + Catalog Discovery)
+If the ReAct agent returns zero valid skill proposals or fails to address all extracted patterns:
+- The curator discovers the live catalog of `available_skills` and `available_groups` from the hub marketplace (`list_hub_groups_and_plugins`) and local `.agents/skills` frontmatter.
+- `WikiSkillCuratorAgent.classify_pattern_to_domain_skill` invokes a small/fast LLM (`PatternDomainClassifier` via `WikiSkillLLMAdapter.classify_pattern_to_domain_skill`, defaulting to lightweight models such as `haiku` / `flash` / `gpt-4o-mini`) to dynamically classify each unaddressed pattern into either:
+  - an **existing** skill/group from the live catalog (`action="existing"`), or
+  - a **newly created** broad operational domain skill and group (`action="create_new"`) when the pattern comes from a new type of activity not yet covered in the marketplace, while rejecting raw pattern echoes.
+- When running offline (`--mock` or unconfigured LLM), `heuristic_classify_pattern` performs dynamic token-overlap matching against the live catalog, checks standard domain affinity hints, and synthesizes a new domain skill when no existing skill fits.
+- Merges the pattern into the target skill's `patterns_addressed` in frontmatter and appends rule / problem / fix sections to `SKILL.md` and `PURPOSE.md`.
+- When `dry_run=False`, writes the updated or newly created skill files via `tools.write_local_file`.
+- Returns the reconciled proposals with valid `name`, `group`, `rules`, and `patterns_addressed`.
 
 ---
 
