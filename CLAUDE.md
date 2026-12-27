@@ -27,6 +27,7 @@ When given a task or issue, execute strictly in these four discrete phases. Do n
   uv run pytest tests/test_<feature>.py -v
   ```
 * **Assertion Gate:** Verify the tests fail for the expected reason (e.g., missing method/class, not a test syntax/import error).
+* **Human-in-the-Loop Edge-Case Gate:** Before starting Phase 3, present the failing tests and edge-case coverage to the user in a visual format (e.g., a structured spec-to-test matrix, table, or diagram mapping requirements and edge/failure modes to test cases) so a human can verify all edge cases are accounted for. Iterate on test additions or adjustments until the user approves before proceeding to Phase 3.
 
 ### Phase 3: Green Loop (Minimal Implementation)
 * Implement the minimal production code needed to satisfy the failing test.
