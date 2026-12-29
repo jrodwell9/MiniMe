@@ -1,4 +1,11 @@
 from .config import BriefingConfig, ConfigValidationError, load_config
+from .connectors import (
+    ConnectorRunner,
+    FetchBatch,
+    FetchError,
+    FetchResult,
+    SourceConnector,
+)
 from .models import (
     BriefingItemRecord,
     BriefingRecord,
@@ -17,6 +24,7 @@ from .store import (
     InMemoryBriefingStore,
     StoreError,
     create_store,
+    sanitize_doc_id,
 )
 
 __all__ = [
@@ -25,17 +33,23 @@ __all__ = [
     "BriefingRecord",
     "BriefingStore",
     "ConfigValidationError",
+    "ConnectorRunner",
     "DomainTrack",
+    "FetchBatch",
+    "FetchError",
+    "FetchResult",
     "FirestoreBriefingStore",
     "InMemoryBriefingStore",
     "InterestProfile",
     "PipelineRunRecord",
     "PipelineStatus",
     "RawItem",
+    "SourceConnector",
     "SourcesConfig",
     "StoreError",
     "StoryCluster",
     "create_store",
     "load_config",
     "make_briefing_id",
+    "sanitize_doc_id",
 ]

@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import Generator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -15,14 +16,33 @@ from .models import (
     PipelineRunRecord,
     RawItem,
     StoryCluster,
+    _ensure_utc,
     make_briefing_id,
 )
 
 _SCHEMA_VERSION = 1
+_MAX_FIRESTORE_DOC_ID_BYTES = 1500
 
 
 class StoreError(RuntimeError):
     """Raised when Cloud Firestore or store persistence operations fail."""
+
+
+def sanitize_doc_id(doc_id: str) -> str:
+    """Return a Cloud Firestore-safe document ID free of '/' and reserved segments."""
+    if not doc_id or not doc_id.strip():
+        raise StoreError("Document ID must be a non-empty string")
+    encoded = doc_id.replace("%", "%25").replace("/", "%2F")
+    if encoded == ".":
+        encoded = "%2E"
+    elif encoded == "..":
+        encoded = "%2E%2E"
+    elif len(encoded) >= 4 and encoded.startswith("__") and encoded.endswith("__"):
+        encoded = f"%5F{encoded[1:]}"
+    if len(encoded.encode("utf-8")) > _MAX_FIRESTORE_DOC_ID_BYTES:
+        digest = hashlib.sha256(doc_id.encode("utf-8")).hexdigest()
+        return f"sha256:{digest}"
+    return encoded
 
 
 @runtime_checkable
@@ -36,6 +56,14 @@ class BriefingStore(Protocol):
     def upsert_raw_item(self, item: RawItem) -> None: ...
 
     def get_raw_item(self, item_id: str) -> RawItem | None: ...
+
+    def list_raw_items(
+        self, since: datetime | None = None, source: str | None = None
+    ) -> list[RawItem]: ...
+
+    def get_source_state(self, source_key: str) -> dict[str, Any] | None: ...
+
+    def set_source_state(self, source_key: str, state: dict[str, Any]) -> None: ...
 
     def upsert_story_cluster(self, cluster: StoryCluster) -> None: ...
 
@@ -81,6 +109,7 @@ class InMemoryBriefingStore:
     def __init__(self) -> None:
         self._schema_version = 0
         self._raw_items: dict[str, dict[str, Any]] = {}
+        self._source_states: dict[str, dict[str, Any]] = {}
         self._story_clusters: dict[str, dict[str, Any]] = {}
         self._briefings: dict[str, dict[str, Any]] = {}
         self._briefing_items: dict[str, dict[str, Any]] = {}
@@ -94,16 +123,45 @@ class InMemoryBriefingStore:
         return self._schema_version
 
     def upsert_raw_item(self, item: RawItem) -> None:
+        sanitize_doc_id(item.id)
         self._raw_items[item.id] = _serialize_model(item)
 
     def get_raw_item(self, item_id: str) -> RawItem | None:
+        sanitize_doc_id(item_id)
         raw = self._raw_items.get(item_id)
         return RawItem.model_validate(deepcopy(raw)) if raw is not None else None
 
+    def list_raw_items(
+        self, since: datetime | None = None, source: str | None = None
+    ) -> list[RawItem]:
+        utc_since = _ensure_utc(since) if since is not None else None
+        items: list[RawItem] = []
+        for data in self._raw_items.values():
+            item = RawItem.model_validate(deepcopy(data))
+            if utc_since is not None and item.published_at < utc_since:
+                continue
+            if source is not None and item.source != source:
+                continue
+            items.append(item)
+        items.sort(key=lambda item: (item.published_at, item.id), reverse=True)
+        return items
+
+    def get_source_state(self, source_key: str) -> dict[str, Any] | None:
+        sanitize_doc_id(source_key)
+        state = self._source_states.get(source_key)
+        return deepcopy(state) if state is not None else None
+
+    def set_source_state(self, source_key: str, state: dict[str, Any]) -> None:
+        sanitize_doc_id(source_key)
+        coerced = _coerce_firestore_value(dict(state))
+        self._source_states[source_key] = deepcopy(dict(coerced))
+
     def upsert_story_cluster(self, cluster: StoryCluster) -> None:
+        sanitize_doc_id(cluster.id)
         self._story_clusters[cluster.id] = _serialize_model(cluster)
 
     def get_story_cluster(self, cluster_id: str) -> StoryCluster | None:
+        sanitize_doc_id(cluster_id)
         raw = self._story_clusters.get(cluster_id)
         return StoryCluster.model_validate(deepcopy(raw)) if raw is not None else None
 
@@ -211,35 +269,73 @@ class FirestoreBriefingStore:
             return _SCHEMA_VERSION
 
     def upsert_raw_item(self, item: RawItem) -> None:
+        doc_id = sanitize_doc_id(item.id)
         with self._wrap_errors(f"Failed to upsert raw_item {item.id!r}"):
-            self._collection("raw_items").document(item.id).set(_serialize_model(item))
+            self._collection("raw_items").document(doc_id).set(_serialize_model(item))
 
     def get_raw_item(self, item_id: str) -> RawItem | None:
+        doc_id = sanitize_doc_id(item_id)
         with self._wrap_errors(f"Failed to read raw_item {item_id!r}"):
-            snap = self._collection("raw_items").document(item_id).get()
+            snap = self._collection("raw_items").document(doc_id).get()
             return RawItem.model_validate(snap.to_dict()) if snap.exists else None
 
+    def list_raw_items(
+        self, since: datetime | None = None, source: str | None = None
+    ) -> list[RawItem]:
+        utc_since = _ensure_utc(since) if since is not None else None
+        with self._wrap_errors("Failed to list raw_items"):
+            col = self._collection("raw_items")
+            if utc_since is not None:
+                query = col.where(filter=FieldFilter("published_at", ">=", utc_since))
+            elif source is not None:
+                query = col.where(filter=FieldFilter("source", "==", source))
+            else:
+                query = col
+
+            items = [RawItem.model_validate(snap.to_dict()) for snap in query.stream()]
+            if utc_since is not None and source is not None:
+                items = [item for item in items if item.source == source]
+            items.sort(key=lambda item: (item.published_at, item.id), reverse=True)
+            return items
+
+    def get_source_state(self, source_key: str) -> dict[str, Any] | None:
+        doc_id = sanitize_doc_id(source_key)
+        with self._wrap_errors(f"Failed to read source_state {source_key!r}"):
+            snap = self._collection("source_states").document(doc_id).get()
+            if not snap.exists:
+                return None
+            return dict(snap.to_dict() or {})
+
+    def set_source_state(self, source_key: str, state: dict[str, Any]) -> None:
+        doc_id = sanitize_doc_id(source_key)
+        with self._wrap_errors(f"Failed to set source_state {source_key!r}"):
+            coerced = _coerce_firestore_value(dict(state))
+            self._collection("source_states").document(doc_id).set(dict(coerced))
+
     def upsert_story_cluster(self, cluster: StoryCluster) -> None:
+        doc_id = sanitize_doc_id(cluster.id)
         with self._wrap_errors(f"Failed to upsert story_cluster {cluster.id!r}"):
-            self._collection("story_clusters").document(cluster.id).set(
+            self._collection("story_clusters").document(doc_id).set(
                 _serialize_model(cluster)
             )
 
     def get_story_cluster(self, cluster_id: str) -> StoryCluster | None:
+        doc_id = sanitize_doc_id(cluster_id)
         with self._wrap_errors(f"Failed to read story_cluster {cluster_id!r}"):
-            snap = self._collection("story_clusters").document(cluster_id).get()
+            snap = self._collection("story_clusters").document(doc_id).get()
             return StoryCluster.model_validate(snap.to_dict()) if snap.exists else None
 
     def upsert_briefing(self, briefing: BriefingRecord) -> None:
+        doc_id = sanitize_doc_id(briefing.id)
         with self._wrap_errors(f"Failed to upsert briefing {briefing.id!r}"):
-            self._collection("briefings").document(briefing.id).set(
+            self._collection("briefings").document(doc_id).set(
                 _serialize_model(briefing)
             )
 
     def get_briefing_by_date(
         self, edition_date: str, edition_type: Literal["daily", "weekly"] = "daily"
     ) -> BriefingRecord | None:
-        doc_id = make_briefing_id(edition_date, edition_type)
+        doc_id = sanitize_doc_id(make_briefing_id(edition_date, edition_type))
         with self._wrap_errors(f"Failed to read briefing {doc_id!r}"):
             snap = self._collection("briefings").document(doc_id).get()
             return (
@@ -247,13 +343,15 @@ class FirestoreBriefingStore:
             )
 
     def upsert_briefing_item(self, item: BriefingItemRecord) -> None:
+        briefing_doc_id = sanitize_doc_id(item.briefing_id)
+        item_doc_id = sanitize_doc_id(item.id)
         with self._wrap_errors(f"Failed to upsert briefing_item {item.id!r}"):
-            parent_snap = self._collection("briefings").document(item.briefing_id).get()
+            parent_snap = self._collection("briefings").document(briefing_doc_id).get()
             if not parent_snap.exists:
                 raise StoreError(
                     f"Cannot upsert briefing item {item.id!r}: missing briefing {item.briefing_id!r}"
                 )
-            self._collection("briefing_items").document(item.id).set(
+            self._collection("briefing_items").document(item_doc_id).set(
                 _serialize_model(item)
             )
 
@@ -270,14 +368,16 @@ class FirestoreBriefingStore:
             return items
 
     def record_pipeline_run(self, run: PipelineRunRecord) -> None:
+        doc_id = sanitize_doc_id(run.id)
         with self._wrap_errors(f"Failed to record pipeline_run {run.id!r}"):
-            self._collection("pipeline_runs").document(run.id).set(
+            self._collection("pipeline_runs").document(doc_id).set(
                 _serialize_model(run)
             )
 
     def get_pipeline_run(self, run_id: str) -> PipelineRunRecord | None:
+        doc_id = sanitize_doc_id(run_id)
         with self._wrap_errors(f"Failed to read pipeline_run {run_id!r}"):
-            snap = self._collection("pipeline_runs").document(run_id).get()
+            snap = self._collection("pipeline_runs").document(doc_id).get()
             return (
                 PipelineRunRecord.model_validate(snap.to_dict())
                 if snap.exists

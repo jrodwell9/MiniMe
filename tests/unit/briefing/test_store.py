@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -21,6 +21,7 @@ from briefing.store import (
     InMemoryBriefingStore,
     StoreError,
     create_store,
+    sanitize_doc_id,
 )
 
 
@@ -96,7 +97,11 @@ class _FakeQuery:
         for doc_id, data in self._store.items():
             matched = True
             for field_path, op, val in self._filters:
-                if op == "==" and data.get(field_path) != val:
+                field_val = data.get(field_path)
+                if op == "==" and field_val != val:
+                    matched = False
+                    break
+                if op == ">=" and (field_val is None or field_val < val):
                     matched = False
                     break
             if matched:
@@ -120,6 +125,8 @@ class _FakeCollectionRef(_FakeQuery):
         super().__init__(store)
 
     def document(self, doc_id: str) -> _FakeDocumentRef:
+        if not doc_id or "/" in doc_id or doc_id in {".", ".."}:
+            raise ValueError(f"Invalid Firestore document ID: {doc_id!r}")
         return _FakeDocumentRef(self._store, doc_id)
 
 
@@ -409,3 +416,154 @@ def test_briefing_record_rejects_mismatched_explicit_id() -> None:
             edition_type="daily",
             title="Invalid ID",
         )
+
+
+def test_given_raw_items_across_sources_and_timestamps_when_list_raw_items_called_then_filters_by_since_and_source(
+    store: BriefingStore,
+) -> None:
+    """@happy: list_raw_items filters by UTC since and/or source on both memory and Firestore stores."""
+    store.initialize()
+
+    t_old = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
+    t_mid = datetime(2026, 12, 27, 5, 0, tzinfo=UTC)
+    t_new = datetime(2026, 12, 28, 5, 0, tzinfo=UTC)
+
+    items = [
+        _sample_raw_item("arxiv-old").model_copy(
+            update={"source": "arxiv", "published_at": t_old}
+        ),
+        _sample_raw_item("arxiv-new").model_copy(
+            update={"source": "arxiv", "published_at": t_new}
+        ),
+        _sample_raw_item("hn-mid").model_copy(
+            update={"source": "hacker_news", "published_at": t_mid}
+        ),
+        _sample_raw_item("rss-new").model_copy(
+            update={"source": "rss", "published_at": t_new}
+        ),
+    ]
+    for item in items:
+        store.upsert_raw_item(item)
+
+    assert [i.id for i in store.list_raw_items()] == [
+        "rss-new",
+        "arxiv-new",
+        "hn-mid",
+        "arxiv-old",
+    ]
+    assert [i.id for i in store.list_raw_items(since=t_mid)] == [
+        "rss-new",
+        "arxiv-new",
+        "hn-mid",
+    ]
+    assert [i.id for i in store.list_raw_items(source="arxiv")] == [
+        "arxiv-new",
+        "arxiv-old",
+    ]
+    assert [i.id for i in store.list_raw_items(since=t_mid, source="arxiv")] == [
+        "arxiv-new",
+    ]
+
+
+def test_given_exact_boundary_naive_or_offset_since_when_list_raw_items_called_then_inclusive_utc_boundary_respected(
+    store: BriefingStore,
+) -> None:
+    """@boundary: Naive and non-UTC datetimes normalize to UTC and include items at published_at == since."""
+    store.initialize()
+
+    t_exact = datetime(2026, 12, 28, 5, 0, tzinfo=UTC)
+    t_before = datetime(2026, 12, 28, 4, 59, 59, tzinfo=UTC)
+    store.upsert_raw_item(
+        _sample_raw_item("before").model_copy(update={"published_at": t_before})
+    )
+    store.upsert_raw_item(
+        _sample_raw_item("exact").model_copy(update={"published_at": t_exact})
+    )
+
+    naive_since = datetime(2026, 12, 28, 5, 0)
+    assert [i.id for i in store.list_raw_items(since=naive_since)] == ["exact"]
+
+    plus_two = timezone(timedelta(hours=2))
+    offset_since = datetime(2026, 12, 28, 7, 0, tzinfo=plus_two)
+    assert [i.id for i in store.list_raw_items(since=offset_since)] == ["exact"]
+
+
+def test_given_empty_store_when_list_raw_items_or_get_source_state_called_then_returns_empty_and_none(
+    store: BriefingStore,
+) -> None:
+    """@empty: Querying an empty store returns [] for list_raw_items and None for missing source_state."""
+    store.initialize()
+    assert store.list_raw_items() == []
+    assert (
+        store.list_raw_items(
+            since=datetime(2026, 12, 28, 0, 0, tzinfo=UTC), source="rss"
+        )
+        == []
+    )
+    assert store.get_source_state("https://example.com/feed.xml") is None
+
+
+def test_given_source_state_etag_and_last_modified_when_saved_and_loaded_then_roundtrips_cleanly(
+    store: BriefingStore,
+) -> None:
+    """@happy: Source state cache persists ETag/Last-Modified without mutating caller dicts."""
+    store.initialize()
+    feed_key = "https://simonwillison.net/atom/everything/"
+    payload = {"etag": '"abc-123"', "last_modified": "Mon, 28 Dec 2026 04:00:00 GMT"}
+    store.set_source_state(feed_key, payload)
+    payload["etag"] = "mutated-locally"
+
+    loaded = store.get_source_state(feed_key)
+    assert loaded == {
+        "etag": '"abc-123"',
+        "last_modified": "Mon, 28 Dec 2026 04:00:00 GMT",
+    }
+
+
+def test_given_ids_and_urls_with_slashes_or_reserved_segments_when_persisted_in_firestore_then_doc_ids_sanitized_and_roundtrip() -> (
+    None
+):
+    """@boundary: Firestore doc-ID guard prevents '/' and reserved segments from reaching .document(...)."""
+    fake_client = FakeFirestoreClient()
+    fs_store = FirestoreBriefingStore(project="proj", client=fake_client)
+    fs_store.initialize()
+
+    slash_ids = [
+        "github:anthropics/anthropic-sdk-python:v1.0.0",
+        "arxiv:math/0601001",
+        ".",
+        "..",
+        "__reserved__",
+        "x/" * 900,
+    ]
+    for idx, doc_id in enumerate(slash_ids):
+        item = _sample_raw_item(doc_id).model_copy(
+            update={"source": "github" if idx == 0 else "arxiv"}
+        )
+        fs_store.upsert_raw_item(item)
+        loaded = fs_store.get_raw_item(doc_id)
+        assert loaded is not None
+        assert loaded.id == doc_id
+
+    for stored_key in fake_client.collections["raw_items"]:
+        assert "/" not in stored_key
+        assert stored_key not in {".", ".."}
+
+    assert sanitize_doc_id("raw-1") == "raw-1"
+    assert sanitize_doc_id("arxiv:math/0601001") == "arxiv:math%2F0601001"
+    assert sanitize_doc_id("a%b/c") == "a%25b%2Fc"
+
+
+def test_given_empty_or_whitespace_doc_id_or_source_key_when_accessed_then_store_error_raised(
+    store: BriefingStore,
+) -> None:
+    """@error: Empty or whitespace-only IDs raise StoreError cleanly."""
+    store.initialize()
+    with pytest.raises(StoreError):
+        sanitize_doc_id("")
+    with pytest.raises(StoreError):
+        sanitize_doc_id("   ")
+    with pytest.raises(StoreError):
+        store.set_source_state("   ", {"etag": '"1"'})
+    with pytest.raises(StoreError):
+        store.get_source_state("")
