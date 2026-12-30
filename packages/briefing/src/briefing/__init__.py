@@ -11,6 +11,13 @@ from .models import (
     StoryCluster,
     make_briefing_id,
 )
+from .notify import (
+    NotificationError,
+    NotificationResult,
+    Notifier,
+    SlackNotifier,
+    create_notifier,
+)
 from .store import (
     BriefingStore,
     FirestoreBriefingStore,
@@ -29,12 +36,17 @@ __all__ = [
     "FirestoreBriefingStore",
     "InMemoryBriefingStore",
     "InterestProfile",
+    "NotificationError",
+    "NotificationResult",
+    "Notifier",
     "PipelineRunRecord",
     "PipelineStatus",
     "RawItem",
+    "SlackNotifier",
     "SourcesConfig",
     "StoreError",
     "StoryCluster",
+    "create_notifier",
     "create_store",
     "load_config",
     "make_briefing_id",
